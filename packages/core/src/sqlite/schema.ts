@@ -111,5 +111,66 @@ export function createSchema(db: BetterSqlite3.Database): void {
 
     CREATE INDEX IF NOT EXISTS decay_state_conversation_idx
       ON decay_state(conversation_id, state);
+
+    -- Lexical search index over context_sources/context_blocks summaries.
+    -- This is a standalone (not "external content") FTS5 table: rows are
+    -- copied in via triggers rather than looked up by rowid, because the
+    -- searchable entities span two base tables with text primary keys
+    -- (source_id / block_id), which external-content FTS5 does not support
+    -- directly. entity_type/entity_id are UNINDEXED (stored, not tokenized)
+    -- so search_context can map matches back to a source or block and
+    -- filter by conversation.
+    CREATE VIRTUAL TABLE IF NOT EXISTS context_search USING fts5(
+      conversation_id UNINDEXED,
+      entity_type UNINDEXED,
+      entity_id UNINDEXED,
+      summary
+    );
+
+    CREATE TRIGGER IF NOT EXISTS context_sources_search_ai
+    AFTER INSERT ON context_sources
+    BEGIN
+      INSERT INTO context_search (conversation_id, entity_type, entity_id, summary)
+      VALUES (new.conversation_id, 'source', new.source_id, new.summary);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS context_sources_search_au
+    AFTER UPDATE OF summary ON context_sources
+    BEGIN
+      DELETE FROM context_search
+        WHERE entity_type = 'source' AND entity_id = old.source_id;
+      INSERT INTO context_search (conversation_id, entity_type, entity_id, summary)
+      VALUES (new.conversation_id, 'source', new.source_id, new.summary);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS context_sources_search_ad
+    AFTER DELETE ON context_sources
+    BEGIN
+      DELETE FROM context_search
+        WHERE entity_type = 'source' AND entity_id = old.source_id;
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS context_blocks_search_ai
+    AFTER INSERT ON context_blocks
+    BEGIN
+      INSERT INTO context_search (conversation_id, entity_type, entity_id, summary)
+      VALUES (new.conversation_id, 'block', new.block_id, new.summary);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS context_blocks_search_au
+    AFTER UPDATE OF summary ON context_blocks
+    BEGIN
+      DELETE FROM context_search
+        WHERE entity_type = 'block' AND entity_id = old.block_id;
+      INSERT INTO context_search (conversation_id, entity_type, entity_id, summary)
+      VALUES (new.conversation_id, 'block', new.block_id, new.summary);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS context_blocks_search_ad
+    AFTER DELETE ON context_blocks
+    BEGIN
+      DELETE FROM context_search
+        WHERE entity_type = 'block' AND entity_id = old.block_id;
+    END;
   `);
 }

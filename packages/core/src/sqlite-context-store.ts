@@ -38,6 +38,8 @@ import type {
   RawBlobPointer,
   RelationshipEdge,
   RelationshipEntityType,
+  SearchContextInput,
+  SearchResult,
   UpsertDecayStateInput,
 } from "./types.js";
 import {
@@ -46,6 +48,7 @@ import {
   normalizeCreatedAtTurn,
   normalizeMediaType,
   normalizeRaw,
+  normalizeRelationshipEntityType,
   normalizeSummary,
 } from "./validation.js";
 
@@ -178,6 +181,34 @@ class SqliteContextStore implements ContextStore {
     return rows.map(mapContextSourceRow);
   }
 
+  async updateContextSourceSummary(
+    sourceId: string,
+    summary: string,
+  ): Promise<ContextSource> {
+    this.assertOpen();
+
+    const normalizedSummary = normalizeSummary(summary);
+
+    try {
+      const result = this.db
+        .prepare(`UPDATE context_sources SET summary = ? WHERE source_id = ?`)
+        .run(normalizedSummary, sourceId);
+
+      if (result.changes === 0) {
+        throw new Error(`Context source ${sourceId} does not exist`);
+      }
+    } catch (error) {
+      throw normalizeSqliteError(error);
+    }
+
+    const updated = await this.getContextSource(sourceId);
+    if (!updated) {
+      throw new Error(`Context source ${sourceId} does not exist`);
+    }
+
+    return updated;
+  }
+
   async createContextBlock(
     input: CreateContextBlockInput,
   ): Promise<ContextBlock> {
@@ -266,6 +297,57 @@ class SqliteContextStore implements ContextStore {
       .all(normalizedConversationId);
 
     return rows.map(mapContextBlockRow);
+  }
+
+  async updateContextBlockSummary(
+    blockId: string,
+    summary: string,
+  ): Promise<ContextBlock> {
+    this.assertOpen();
+
+    const normalizedSummary = normalizeSummary(summary);
+
+    try {
+      const result = this.db
+        .prepare(`UPDATE context_blocks SET summary = ? WHERE block_id = ?`)
+        .run(normalizedSummary, blockId);
+
+      if (result.changes === 0) {
+        throw new Error(`Context block ${blockId} does not exist`);
+      }
+    } catch (error) {
+      throw normalizeSqliteError(error);
+    }
+
+    const updated = await this.getContextBlock(blockId);
+    if (!updated) {
+      throw new Error(`Context block ${blockId} does not exist`);
+    }
+
+    return updated;
+  }
+
+  async addBlockSourceEdges(
+    blockId: string,
+    sourceIds: string[],
+  ): Promise<void> {
+    this.assertOpen();
+
+    const insertEdge = this.db.prepare(
+      `INSERT OR IGNORE INTO block_source_edges (block_id, source_id) VALUES (?, ?)`,
+    );
+
+    const insertTransaction = this.db.transaction(() => {
+      for (const sourceId of sourceIds) {
+        insertEdge.run(blockId, sourceId);
+      }
+    });
+
+    try {
+      insertTransaction.immediate();
+    } catch (error) {
+      throw normalizeSqliteError(error);
+    }
   }
 
   async listBlockSourceEdges(blockId: string): Promise<BlockSourceEdge[]> {
@@ -507,6 +589,76 @@ class SqliteContextStore implements ContextStore {
     return rows.map(mapDecayStateRow);
   }
 
+  async deleteDecayState(
+    conversationId: string,
+    entityType: DecayEntityType,
+    entityId: string,
+  ): Promise<void> {
+    this.assertOpen();
+
+    const normalizedConversationId = normalizeConversationId(conversationId);
+
+    this.db
+      .prepare(
+        `DELETE FROM decay_state
+        WHERE conversation_id = ? AND entity_type = ? AND entity_id = ?`,
+      )
+      .run(normalizedConversationId, entityType, entityId);
+  }
+
+  async searchContext(input: SearchContextInput): Promise<SearchResult[]> {
+    this.assertOpen();
+
+    const conversationId = normalizeConversationId(input.conversationId);
+    const query = input.query.trim();
+    if (query.length === 0) {
+      return [];
+    }
+
+    const limit =
+      input.limit !== undefined && Number.isFinite(input.limit)
+        ? Math.max(1, Math.floor(input.limit))
+        : 20;
+
+    const matchQuery = buildFtsMatchQuery(query);
+    if (matchQuery === "") {
+      return [];
+    }
+
+    type SearchRow = {
+      entity_type: string;
+      entity_id: string;
+      summary: string;
+      score: number;
+    };
+
+    let rows: SearchRow[];
+    try {
+      rows = this.db
+        .prepare<[string, string, number], SearchRow>(
+          `SELECT entity_type, entity_id, summary, bm25(context_search) AS score
+          FROM context_search
+          WHERE conversation_id = ? AND context_search MATCH ?
+          ORDER BY score ASC
+          LIMIT ?`,
+        )
+        .all(conversationId, matchQuery, limit);
+    } catch (error) {
+      throw normalizeSqliteError(error);
+    }
+
+    return rows.map((row) => ({
+      entityType: normalizeRelationshipEntityType(row.entity_type),
+      entityId: row.entity_id,
+      summary: row.summary,
+      // bm25() returns lower-is-better; expose higher-is-better instead so
+      // callers (and a future EmbeddingProvider-backed implementation using
+      // cosine similarity, which is also higher-is-better) share one sign
+      // convention.
+      score: -row.score,
+    }));
+  }
+
   async readSourceRaw(sourceId: string): Promise<Uint8Array | undefined> {
     this.assertOpen();
 
@@ -690,4 +842,24 @@ class SqliteContextStore implements ContextStore {
       throw new Error("Context store is closed");
     }
   }
+}
+
+/**
+ * Turns free-text user input into a safe FTS5 MATCH query: each token is
+ * treated as a quoted literal (so punctuation/FTS5 operator characters in
+ * the query can't be misparsed as query syntax) and tokens are ANDed
+ * together, which keeps `search_context` predictable for callers passing
+ * arbitrary model-generated search strings.
+ */
+function buildFtsMatchQuery(query: string): string {
+  const tokens = query
+    .split(/\s+/)
+    .map((token) => token.trim())
+    .filter((token) => token.length > 0);
+
+  if (tokens.length === 0) {
+    return "";
+  }
+
+  return tokens.map((token) => `"${token.replace(/"/g, '""')}"`).join(" AND ");
 }
