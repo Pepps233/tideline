@@ -1,25 +1,19 @@
-import type { ContextAction, TranscriptRole } from "./types.js";
+import type { DecayEntityState, RelationshipEntityType } from "./types.js";
 
 const mediaTypeToken = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
 const mediaTypePattern = new RegExp(
   `^${mediaTypeToken}/${mediaTypeToken}(?: *; *${mediaTypeToken}=(?:${mediaTypeToken}|"[^"\\\\]*"))*$`,
 );
-const controlCharacterPattern = /[\u0000-\u001F\u007F]/u;
+function hasControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
 
-export function normalizeThreadId(threadId: string): string {
-  if (typeof threadId !== "string" || threadId.trim().length === 0) {
-    throw new Error("threadId must be a non-empty string");
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
   }
 
-  return threadId;
-}
-
-export function normalizeTurnRole(turnRole: string): TranscriptRole {
-  if (turnRole !== "user" && turnRole !== "model") {
-    throw new Error("turnRole must be either user or model");
-  }
-
-  return turnRole;
+  return false;
 }
 
 export function normalizeRaw(raw: string | Uint8Array | ArrayBuffer): Buffer {
@@ -49,10 +43,7 @@ export function normalizeMediaType(
       throw new Error("mediaType must not be empty");
     }
 
-    if (
-      controlCharacterPattern.test(normalized) ||
-      !mediaTypePattern.test(normalized)
-    ) {
+    if (hasControlCharacter(normalized) || !mediaTypePattern.test(normalized)) {
       throw new Error("mediaType must be a valid media type");
     }
 
@@ -62,6 +53,33 @@ export function normalizeMediaType(
   return typeof raw === "string"
     ? "text/plain; charset=utf-8"
     : "application/octet-stream";
+}
+
+export function normalizeConversationId(conversationId: string): string {
+  if (
+    typeof conversationId !== "string" ||
+    conversationId.trim().length === 0
+  ) {
+    throw new Error("conversationId must be a non-empty string");
+  }
+
+  return conversationId;
+}
+
+export function normalizeSummary(summary: string): string {
+  if (typeof summary !== "string" || summary.trim().length === 0) {
+    throw new Error("summary must be a non-empty string");
+  }
+
+  return summary;
+}
+
+export function normalizeCreatedAtTurn(createdAtTurn: number): number {
+  if (!Number.isInteger(createdAtTurn) || createdAtTurn <= 0) {
+    throw new Error("createdAtTurn must be a positive integer");
+  }
+
+  return createdAtTurn;
 }
 
 export function normalizeCreatedAt(createdAt: Date | string): string {
@@ -74,30 +92,20 @@ export function normalizeCreatedAt(createdAt: Date | string): string {
   return date.toISOString();
 }
 
-export function normalizeContextAction(contextAction: string): ContextAction {
-  if (
-    contextAction !== "preserve_exact" &&
-    contextAction !== "compact" &&
-    contextAction !== "discard"
-  ) {
-    throw new Error(`Unsupported context action: ${contextAction}`);
+export function normalizeRelationshipEntityType(
+  entityType: string,
+): RelationshipEntityType {
+  if (entityType !== "source" && entityType !== "block") {
+    throw new Error("entityType must be either source or block");
   }
 
-  return contextAction;
+  return entityType;
 }
 
-export function parseJsonStringArray(
-  value: string,
-  columnName: string,
-): string[] {
-  const parsed = JSON.parse(value) as unknown;
-
-  if (
-    !Array.isArray(parsed) ||
-    !parsed.every((item) => typeof item === "string")
-  ) {
-    throw new Error(`${columnName} must contain a JSON string array`);
+export function normalizeDecayEntityState(state: string): DecayEntityState {
+  if (state !== "collapsed" && state !== "expanded" && state !== "searched") {
+    throw new Error("state must be one of collapsed, expanded, searched");
   }
 
-  return parsed;
+  return state;
 }

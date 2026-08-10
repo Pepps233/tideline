@@ -1,14 +1,15 @@
 import {
-  normalizeContextAction,
-  normalizeTurnRole,
-  parseJsonStringArray,
+  normalizeDecayEntityState,
+  normalizeRelationshipEntityType,
 } from "../validation.js";
 import type {
-  StoredContextBlock,
+  BlockSourceEdge,
+  ContextBlock,
+  ContextSource,
+  DecayState,
   RawBlobPointer,
-  SourceLabel,
-  StoredSourceItem,
-  StoredTranscriptTurn,
+  RelationshipEdge,
+  RelationshipType,
 } from "../types.js";
 
 export interface RawBlobRow {
@@ -20,55 +21,48 @@ export interface RawBlobRow {
   storage_path: string;
 }
 
-export interface TranscriptTurnRow {
-  turn_id: string;
-  thread_id: string;
-  turn_index: number;
-  turn_role: string;
-  raw_pointer_id: string;
-  source_item_ids: string;
-  derived_context_block_ids: string;
+export interface ContextSourceRow {
+  source_id: string;
+  conversation_id: string;
+  summary: string;
+  raw_pointer_id: string | null;
+  created_at_turn: number;
   created_at: string;
-}
-
-export interface SourceItemRow {
-  source_item_id: string;
-  turn_id: string;
-  item_index: number;
-  raw_pointer_id: string;
-  raw_start_byte_offset: number | null;
-  raw_end_byte_offset: number | null;
-  rendered_excerpt: string;
-  context_action: string;
-  action_reason: string;
-  created_at: string;
-}
-
-export interface SourceLabelRow {
-  source_item_id: string;
-  label: string;
 }
 
 export interface ContextBlockRow {
-  context_block_id: string;
-  thread_id: string;
-  block_index: number;
+  block_id: string;
+  conversation_id: string;
   summary: string;
+  created_at_turn: number;
   created_at: string;
 }
 
-export interface ContextBlockLabelRow {
-  context_block_id: string;
-  label: string;
+export interface BlockSourceEdgeRow {
+  block_id: string;
+  source_id: string;
 }
 
-export interface ContextBlockSourceItemRow {
-  context_block_id: string;
-  source_item_id: string;
+export interface RelationshipEdgeRow {
+  relationship_id: string;
+  conversation_id: string;
+  from_type: string;
+  from_id: string;
+  to_type: string;
+  to_id: string;
+  relationship_type: string;
+  reason: string;
+  created_at: string;
 }
 
-export interface SqliteNextTurnIndexRow {
-  next_turn_index: number;
+export interface DecayStateRow {
+  conversation_id: string;
+  entity_type: string;
+  entity_id: string;
+  state: string;
+  turns_since_expansion: number | null;
+  turns_since_fetch: number | null;
+  updated_at: string;
 }
 
 export function mapRawBlobRow(row: RawBlobRow): RawBlobPointer {
@@ -88,55 +82,60 @@ export function mapRawBlobRow(row: RawBlobRow): RawBlobPointer {
   };
 }
 
-export function mapTranscriptTurnRow(
-  row: TranscriptTurnRow,
-): StoredTranscriptTurn {
+export function mapContextSourceRow(row: ContextSourceRow): ContextSource {
   return {
-    turnId: row.turn_id,
-    threadId: row.thread_id,
-    turnIndex: row.turn_index,
-    turnRole: normalizeTurnRole(row.turn_role),
-    rawPointerId: row.raw_pointer_id,
-    sourceItemIds: parseJsonStringArray(row.source_item_ids, "source_item_ids"),
-    derivedContextBlockIds: parseJsonStringArray(
-      row.derived_context_block_ids,
-      "derived_context_block_ids",
-    ),
-    createdAt: row.created_at,
-  };
-}
-
-export function mapSourceItemRow(
-  row: SourceItemRow,
-  labelsByItemId: Map<string, SourceLabel[]>,
-): StoredSourceItem {
-  return {
-    sourceItemId: row.source_item_id,
-    turnId: row.turn_id,
-    itemIndex: row.item_index,
-    rawPointerId: row.raw_pointer_id,
-    rawStartByteOffset: row.raw_start_byte_offset,
-    rawEndByteOffset: row.raw_end_byte_offset,
-    renderedExcerpt: row.rendered_excerpt,
-    contextAction: normalizeContextAction(row.context_action),
-    actionReason: row.action_reason,
-    labels: labelsByItemId.get(row.source_item_id) ?? [],
-    createdAt: row.created_at,
-  };
-}
-
-export function mapContextBlockRow(
-  row: ContextBlockRow,
-  sourceItemIdsByBlockId: Map<string, string[]>,
-  labelsByBlockId: Map<string, SourceLabel[]>,
-): StoredContextBlock {
-  return {
-    contextBlockId: row.context_block_id,
-    threadId: row.thread_id,
-    blockIndex: row.block_index,
+    sourceId: row.source_id,
+    conversationId: row.conversation_id,
     summary: row.summary,
-    sourceItemIds: sourceItemIdsByBlockId.get(row.context_block_id) ?? [],
-    labels: labelsByBlockId.get(row.context_block_id) ?? [],
+    rawPointerId: row.raw_pointer_id,
+    createdAtTurn: row.created_at_turn,
     createdAt: row.created_at,
+  };
+}
+
+export function mapContextBlockRow(row: ContextBlockRow): ContextBlock {
+  return {
+    blockId: row.block_id,
+    conversationId: row.conversation_id,
+    summary: row.summary,
+    createdAtTurn: row.created_at_turn,
+    createdAt: row.created_at,
+  };
+}
+
+export function mapBlockSourceEdgeRow(
+  row: BlockSourceEdgeRow,
+): BlockSourceEdge {
+  return {
+    blockId: row.block_id,
+    sourceId: row.source_id,
+  };
+}
+
+export function mapRelationshipEdgeRow(
+  row: RelationshipEdgeRow,
+): RelationshipEdge {
+  return {
+    relationshipId: row.relationship_id,
+    conversationId: row.conversation_id,
+    fromType: normalizeRelationshipEntityType(row.from_type),
+    fromId: row.from_id,
+    toType: normalizeRelationshipEntityType(row.to_type),
+    toId: row.to_id,
+    relationshipType: row.relationship_type as RelationshipType,
+    reason: row.reason,
+    createdAt: row.created_at,
+  };
+}
+
+export function mapDecayStateRow(row: DecayStateRow): DecayState {
+  return {
+    conversationId: row.conversation_id,
+    entityType: normalizeRelationshipEntityType(row.entity_type),
+    entityId: row.entity_id,
+    state: normalizeDecayEntityState(row.state),
+    turnsSinceExpansion: row.turns_since_expansion,
+    turnsSinceFetch: row.turns_since_fetch,
+    updatedAt: row.updated_at,
   };
 }
