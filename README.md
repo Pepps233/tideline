@@ -6,8 +6,8 @@ Tideline is an external context assembly layer for coding agents.
 It is intended to sit beside an agent runtime and maintain the working context that the agent sees over a long session.
 The project is seeded as a TypeScript monorepo for a self-host stack built around Node.js, Fastify, the MCP SDK, PostgreSQL with pgvector, MinIO, Valkey, BullMQ, Zod, Kysely, and Next.js.
 
-The repository now includes a SQLite-backed core transcript store, a read-only MCP server, and a generic hook capture CLI.
-It also includes a Codex hook adapter and installer that wire Codex to Tideline storage.
+The repository now includes a SQLite-backed compaction core and a local reverse proxy that sits in front of the Anthropic Messages API and OpenAI-compatible Chat Completions API.
+Claude Code and Codex are pointed at the proxy (via `ANTHROPIC_BASE_URL` / Codex's `model_providers` config), so it can rewrite the outgoing message and tool array before it reaches the upstream API.
 Runtime service packages, PostgreSQL schemas, migrations, Docker services, and durable memory layers remain outside this initial implementation.
 
 ## Why Tideline
@@ -23,18 +23,18 @@ The goal is to assemble the right working context from the transcript, durable s
 
 ## Context Model
 
-Tideline uses a sliding transcript model at the product level.
-The first three turns are preserved as anchors because they often define the task, constraints, and initial intent.
-The previous turn is preserved at full fidelity because it usually contains the freshest instructions, tool results, or correction from the user.
-Older middle turns are represented by preserved exact source items plus compact context blocks.
+Tideline uses continuous decay-based compaction, applied by the proxy on every request.
+Every inbound message becomes a context source.
+Related sources are clustered in the background into context blocks.
+Each source or block is either expanded (full content sent upstream) or collapsed (summary only), tracked per conversation in `decay_state`.
 
-Source items are exact durable records of important inputs, outputs, snippets, decisions, and observations.
-Context blocks are compact summaries or structured records built from source items.
-Expansion retrieves the source items behind a block when the agent needs the original detail again.
-Assembly receipts record why a block or source item was included in a context assembly.
+On every assistant turn, a global counter advances: an expanded item stays expanded for 10 turns, then reverts to summary-only (collapsed) and stays visible rather than disappearing outright.
+There are no special-cased anchor turns or previous-turn-fidelity rules — every source and block follows the same decay timeline.
+
+The model can call four tools injected into its native tool array to manage its own context: `expand_source`, `expand_block`, `collapse`, and `search_context` (backed by SQLite FTS5, with a pluggable embedding provider). The proxy resolves these tool calls locally against SQLite rather than forwarding them upstream as real API round-trips.
 
 This model is meant to make compaction reversible.
-A compact block can keep the active prompt small, and the receipt can point back to the source material that justified it.
+A compact block keeps the active prompt small, and the model can expand or search for the original detail on demand.
 
 ## Deferred Durable Memory
 
@@ -47,24 +47,19 @@ Durable memory is intentionally deferred so the initial architecture can keep so
 
 ## Workspace Packages
 
-`@tideline/core` owns the transcript store, raw blob persistence, source item splitting, context block construction, expansion, assembly, and hook capture transactions.
-It keeps transcript roles normalized to `user` and `model`.
+`@tideline/core` owns the SQLite-backed compaction engine: context sources, context blocks, relationship edges, decay state, the decay tick, context window rendering, `search_context` (FTS5 + pluggable embeddings), and background clustering.
+It also keeps the raw-blob byte-offset storage used for full tool output and file content behind sources.
 
-`@tideline/hooks` provides the internal hook capture adapters used by the public CLI.
-The CLI reads one JSON event from stdin, writes one JSON receipt to stdout, and stores captured turns through `@tideline/core`.
-By default, it writes to `~/.tideline/tideline.sqlite` and `~/.tideline/blobs`.
-It also ships `tideline-codex-hook`, which adapts Codex lifecycle hook payloads into Tideline capture events.
+`@tideline/proxy` is the local reverse proxy (`tideline-proxy`).
+It listens on `TIDELINE_PROXY_PORT` (default `8787`) and exposes `POST /v1/messages` (Anthropic Messages API) and `POST /v1/chat/completions` (OpenAI-compatible Chat Completions).
+Auth is pure passthrough: the proxy relays whatever `authorization` / `x-api-key` / `anthropic-version` headers the client sends and never stores a key itself.
+It forwards to `TIDELINE_ANTHROPIC_UPSTREAM_BASE_URL` / `TIDELINE_OPENAI_UPSTREAM_BASE_URL` (defaulting to the real Anthropic/OpenAI APIs) after rewriting the outgoing message/tool array through `@tideline/core`, and runs the background clustering worker on a `TIDELINE_PROXY_WORKER_INTERVAL_MS` interval.
+By default, it reads/writes `~/.tideline/tideline.sqlite` and `~/.tideline/blobs` (override with `TIDELINE_HOME` / `TIDELINE_SQLITE_PATH` / `TIDELINE_BLOB_DIR`).
 
-`@tideline/mcp` exposes the read surface for agents.
-It lists turns and context blocks, expands context blocks, and assembles sliding context without adding capture tools.
-By default, it reads from the same `~/.tideline` storage directory.
-
-`@tideline/cli` provides setup commands for local integrations.
-The main command is `tideline-context install codex`, which writes Tideline MCP and hook configuration into Codex config files.
-It also exposes `tideline-context doctor codex`, `tideline-context uninstall codex`, `tideline-context mcp`, and `tideline-context hook codex`.
-
-The repo also includes a local Codex plugin scaffold at `plugins/tideline-codex`.
-The plugin bundles the Tideline MCP server definition, Codex hook definitions, and a small usage skill.
+`@tideline/cli` provides setup commands that point each harness at the proxy instead of calling it directly.
+`tideline-context install codex` writes a `[model_providers.tideline]` table (`base_url`, `env_key`) into Codex's `config.toml`.
+`tideline-context install claude-code` prints the `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` environment variables to set (with an opt-in `--write-shell-profile` flag, since the CLI does not mutate your shell profile by default).
+It also exposes `tideline-context doctor codex` and `tideline-context uninstall codex`.
 
 ## Intended Self-Host Flow
 
@@ -78,12 +73,11 @@ corepack enable
 pnpm install
 ```
 
-For local use, the public CLI works without storage flags.
-The first run creates `~/.tideline`.
+Start the proxy. The first run creates `~/.tideline`.
 
 ```sh
-tideline-context hook codex --event UserPromptSubmit --print-receipt < codex-hook-event.json
-tideline-context mcp
+pnpm --filter @tideline/proxy build
+tideline-proxy
 ```
 
 For Codex integration, install through the public CLI.
@@ -93,11 +87,18 @@ The installer is idempotent and preserves non-Tideline Codex config.
 npx -y tideline-context install codex
 ```
 
-Restart Codex after installation.
-Then run `/hooks` and trust the Tideline hook definitions before expecting automatic capture.
-Run `tideline-context doctor codex` if capture does not appear.
+Restart Codex after installation, then select the `tideline` model provider.
+Run `tideline-context doctor codex` to confirm the config is present and the proxy is reachable.
 
-For Codex integration from a checkout, build the workspace and run the same command through the local CLI.
+For Claude Code integration, print the environment variables to set and export them before starting Claude Code:
+
+```sh
+npx -y tideline-context install claude-code
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+export ANTHROPIC_AUTH_TOKEN=sk-ant-...   # your real key; the proxy relays it upstream unchanged
+```
+
+For integration from a checkout, build the workspace and run the same commands through the local CLI.
 
 ```sh
 pnpm build
