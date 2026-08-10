@@ -1,10 +1,8 @@
 export interface CodexInstallArgs {
   configPath?: string;
   dryRun: boolean;
-  hookCommand?: string;
-  hooksPath?: string;
   json: boolean;
-  mcpCommand?: string;
+  port?: number;
   repoRoot?: string;
   yes: boolean;
 }
@@ -15,7 +13,6 @@ export interface ParsedCodexInstallArgs extends CodexInstallArgs {
 
 export interface CodexMaintenanceArgs {
   configPath?: string;
-  hooksPath?: string;
   json: boolean;
   yes: boolean;
 }
@@ -65,16 +62,6 @@ export function parseCodexInstallArgs(args: string[]): ParsedCodexInstallArgs {
       continue;
     }
 
-    if (arg === "--hooks-path") {
-      parsed.hooksPath = readArgValue(args, (index += 1), arg);
-      continue;
-    }
-
-    if (arg?.startsWith("--hooks-path=")) {
-      parsed.hooksPath = arg.slice("--hooks-path=".length);
-      continue;
-    }
-
     if (arg === "--repo-root") {
       parsed.repoRoot = readArgValue(args, (index += 1), arg);
       continue;
@@ -85,23 +72,13 @@ export function parseCodexInstallArgs(args: string[]): ParsedCodexInstallArgs {
       continue;
     }
 
-    if (arg === "--mcp-command") {
-      parsed.mcpCommand = readArgValue(args, (index += 1), arg);
+    if (arg === "--port") {
+      parsed.port = readPortValue(args, (index += 1), arg);
       continue;
     }
 
-    if (arg?.startsWith("--mcp-command=")) {
-      parsed.mcpCommand = arg.slice("--mcp-command=".length);
-      continue;
-    }
-
-    if (arg === "--hook-command") {
-      parsed.hookCommand = readArgValue(args, (index += 1), arg);
-      continue;
-    }
-
-    if (arg?.startsWith("--hook-command=")) {
-      parsed.hookCommand = arg.slice("--hook-command=".length);
+    if (arg?.startsWith("--port=")) {
+      parsed.port = parsePortArg(arg.slice("--port=".length), arg);
       continue;
     }
 
@@ -149,16 +126,6 @@ export function parseCodexMaintenanceArgs(
       continue;
     }
 
-    if (arg === "--hooks-path") {
-      parsed.hooksPath = readArgValue(args, (index += 1), arg);
-      continue;
-    }
-
-    if (arg?.startsWith("--hooks-path=")) {
-      parsed.hooksPath = arg.slice("--hooks-path=".length);
-      continue;
-    }
-
     throw new Error(`Unknown ${commandName} argument: ${arg ?? ""}`);
   }
 
@@ -173,4 +140,18 @@ function readArgValue(args: string[], index: number, flag: string): string {
   }
 
   return value;
+}
+
+function readPortValue(args: string[], index: number, flag: string): number {
+  return parsePortArg(readArgValue(args, index, flag), flag);
+}
+
+function parsePortArg(value: string, flag: string): number {
+  const parsed = Number.parseInt(value, 10);
+
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 65535) {
+    throw new Error(`Invalid value for ${flag}: ${value}`);
+  }
+
+  return parsed;
 }

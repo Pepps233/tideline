@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -9,21 +8,11 @@ import {
   parseCodexMaintenanceArgs,
 } from "./codex/args.js";
 import {
-  assertTidelineHooks,
-  assertTidelineMcpConfig,
-  formatCommandForDisplay,
-  parseHooksFile,
-  removeTidelineHooks,
+  assertTidelineModelProvider,
   removeTomlTable,
-  shellQuote,
-  upsertTidelineHooks,
-  upsertTidelineMcpConfig,
+  upsertTidelineModelProvider,
 } from "./codex/config-files.js";
-import {
-  assertHookStdoutEmpty,
-  assertMcpTools,
-  captureSyntheticHook,
-} from "./codex/doctor.js";
+import { checkProxyReachable } from "./codex/doctor.js";
 import {
   assertStorageReady,
   ensureTidelineStorage,
@@ -38,10 +27,11 @@ import {
 } from "./codex/storage.js";
 import {
   CODEX_AGENT_ID,
+  DEFAULT_PROXY_PORT,
   PUBLIC_CLI_COMMAND,
-  TIDELINE_MCP_TABLE,
+  TIDELINE_ENV_KEY,
+  TIDELINE_MODEL_PROVIDER_TABLE,
   type CodexPaths,
-  type McpCommandSpec,
   type TidelineStoragePaths,
 } from "./codex/types.js";
 
@@ -79,43 +69,34 @@ export async function runCodexUninstallCommand(args: string[]): Promise<void> {
 }
 
 async function installCodexIntegration(args: CodexInstallArgs): Promise<void> {
-  const repoRoot = resolveRepoRoot(args.repoRoot);
+  resolveRepoRoot(args.repoRoot);
   const paths = resolveCodexPaths(args);
   const storage = resolveInstallStorage(args, paths);
-  const mcpCommand = resolveMcpCommand(args, repoRoot);
-  const hookCommand = resolveHookCommand(args, repoRoot);
+  const port = args.port ?? DEFAULT_PROXY_PORT;
+  const baseUrl = `http://127.0.0.1:${port}`;
   const currentConfig = await readTextIfExists(paths.configPath);
-  const currentHooks = await readTextIfExists(paths.hooksPath);
-  const nextConfig = upsertTidelineMcpConfig(currentConfig, mcpCommand);
-  const nextHooks = upsertTidelineHooks(currentHooks, hookCommand);
+  const nextConfig = upsertTidelineModelProvider(currentConfig, { baseUrl });
 
   if (args.dryRun) {
-    writeInstallDryRun({
-      args,
-      hookCommand,
-      mcpCommand,
-      paths,
-      storage,
-    });
+    writeInstallDryRun({ args, baseUrl, paths, port, storage });
     return;
   }
 
   await ensureTidelineStorage(storage);
   await mkdir(path.dirname(paths.configPath), { recursive: true });
-  await mkdir(path.dirname(paths.hooksPath), { recursive: true });
   await writeFile(paths.configPath, nextConfig, "utf8");
-  await writeFile(paths.hooksPath, nextHooks, "utf8");
   await upsertInstallRecord(storage.installPath, {
     configPath: paths.configPath,
-    hooksPath: paths.hooksPath,
     installed: true,
+    port,
   });
 
   if (args.json) {
     writeJson({
       agent: CODEX_AGENT_ID,
+      baseUrl,
       configPath: paths.configPath,
-      hooksPath: paths.hooksPath,
+      envKey: TIDELINE_ENV_KEY,
       installPath: storage.installPath,
       sqlitePath: storage.sqlitePath,
       status: "installed",
@@ -128,9 +109,17 @@ async function installCodexIntegration(args: CodexInstallArgs): Promise<void> {
     [
       "Installed Tideline Codex integration.",
       `Updated config: ${paths.configPath}`,
-      `Updated hooks: ${paths.hooksPath}`,
       `Initialized storage: ${storage.storagePath}`,
-      "Restart Codex, then run /hooks to review and trust the Tideline hooks.",
+      "",
+      `Codex will send requests to the Tideline proxy at ${baseUrl}.`,
+      `Set ${TIDELINE_ENV_KEY} to your real Anthropic/OpenAI API key so`,
+      "Codex forwards it and the proxy can relay it upstream unchanged:",
+      `  export ${TIDELINE_ENV_KEY}=sk-...`,
+      "",
+      "Start the proxy before using Codex:",
+      "  tideline-proxy",
+      "",
+      'Then restart Codex and select the "tideline" model provider.',
     ].join("\n") + "\n",
   );
 }
@@ -141,6 +130,9 @@ async function doctorCodexIntegration(
   const storage = resolveInstallStorage(args, resolveCodexPaths(args));
   const installRecord = await readInstallRecord(storage.installPath);
   const paths = resolveCodexPathsFromRecord(args, installRecord);
+  const codexRecord = installRecord.agents[CODEX_AGENT_ID];
+  const port = codexRecord?.port ?? DEFAULT_PROXY_PORT;
+  const baseUrl = `http://127.0.0.1:${port}`;
   const checks: string[] = [];
 
   await assertStorageReady(storage);
@@ -148,21 +140,13 @@ async function doctorCodexIntegration(
   checks.push(`OK sqlite: ${storage.sqlitePath}`);
 
   const config = await readTextIfExists(paths.configPath);
-  assertTidelineMcpConfig(config, paths.configPath);
-  checks.push(`OK mcp config: ${paths.configPath}`);
+  assertTidelineModelProvider(config, paths.configPath);
+  checks.push(`OK model provider config: ${paths.configPath}`);
 
-  const hooks = parseHooksFile(await readTextIfExists(paths.hooksPath));
-  assertTidelineHooks(hooks, paths.hooksPath);
-  checks.push(`OK hooks config: ${paths.hooksPath}`);
-
-  await assertHookStdoutEmpty(storage);
-  checks.push("OK hook stdout: empty");
-
-  const receipt = await captureSyntheticHook(storage);
-  checks.push(`OK synthetic capture: thread ${receipt.threadId}`);
-
-  const toolName = await assertMcpTools(storage);
-  checks.push(`OK mcp tools: ${toolName}`);
+  const reachability = await checkProxyReachable(baseUrl);
+  checks.push(
+    `${reachability.ok ? "OK" : "WARN"} proxy reachable: ${reachability.detail}`,
+  );
 
   if (args.json) {
     writeJson({
@@ -179,8 +163,8 @@ async function doctorCodexIntegration(
       ...checks,
       "",
       "Next:",
+      "  Start the proxy: tideline-proxy",
       "  Restart Codex",
-      "  Run /hooks and trust Tideline hooks",
     ].join("\n") + "\n",
   );
 }
@@ -192,18 +176,13 @@ async function uninstallCodexIntegration(
   const installRecord = await readInstallRecord(storage.installPath);
   const paths = resolveCodexPathsFromRecord(args, installRecord);
   const currentConfig = await readTextIfExists(paths.configPath);
-  const currentHooks = await readTextIfExists(paths.hooksPath);
 
   if (currentConfig.length > 0) {
     await writeFile(
       paths.configPath,
-      removeTomlTable(currentConfig, TIDELINE_MCP_TABLE),
+      removeTomlTable(currentConfig, TIDELINE_MODEL_PROVIDER_TABLE),
       "utf8",
     );
-  }
-
-  if (currentHooks.length > 0) {
-    await writeFile(paths.hooksPath, removeTidelineHooks(currentHooks), "utf8");
   }
 
   await removeCodexInstallRecord(storage.installPath);
@@ -212,7 +191,6 @@ async function uninstallCodexIntegration(
     writeJson({
       agent: CODEX_AGENT_ID,
       configPath: paths.configPath,
-      hooksPath: paths.hooksPath,
       status: "uninstalled",
     });
     return;
@@ -222,62 +200,9 @@ async function uninstallCodexIntegration(
     [
       "Uninstalled Tideline Codex integration.",
       `Updated config: ${paths.configPath}`,
-      `Updated hooks: ${paths.hooksPath}`,
       "Tideline stored data was left in place.",
     ].join("\n") + "\n",
   );
-}
-
-function resolveMcpCommand(
-  args: CodexInstallArgs,
-  repoRoot: string | undefined,
-): McpCommandSpec {
-  if (args.mcpCommand) {
-    return { args: [], command: args.mcpCommand };
-  }
-
-  const cliScript = resolveLocalCliScript(repoRoot);
-
-  if (cliScript) {
-    return { args: [cliScript, "mcp"], command: process.execPath };
-  }
-
-  return { args: ["mcp"], command: PUBLIC_CLI_COMMAND };
-}
-
-function resolveHookCommand(
-  args: CodexInstallArgs,
-  repoRoot: string | undefined,
-): string {
-  if (args.hookCommand) {
-    return args.hookCommand;
-  }
-
-  const cliScript = resolveLocalCliScript(repoRoot);
-
-  if (cliScript) {
-    return `${shellQuote(process.execPath)} ${shellQuote(cliScript)} hook codex`;
-  }
-
-  return `${PUBLIC_CLI_COMMAND} hook codex`;
-}
-
-function resolveLocalCliScript(
-  repoRoot: string | undefined,
-): string | undefined {
-  if (!repoRoot) {
-    return undefined;
-  }
-
-  const cliScript = path.join(repoRoot, "packages", "cli", "dist", "cli.js");
-
-  if (!existsSync(cliScript)) {
-    throw new Error(
-      `Local Tideline CLI build was not found at ${cliScript}. Run pnpm --filter @tideline/cli build first.`,
-    );
-  }
-
-  return cliScript;
 }
 
 function resolveRepoRoot(repoRootArg: string | undefined): string | undefined {
@@ -286,18 +211,18 @@ function resolveRepoRoot(repoRootArg: string | undefined): string | undefined {
 
 function writeInstallDryRun(input: {
   args: CodexInstallArgs;
-  hookCommand: string;
-  mcpCommand: McpCommandSpec;
+  baseUrl: string;
   paths: CodexPaths;
+  port: number;
   storage: TidelineStoragePaths;
 }): void {
   if (input.args.json) {
     writeJson({
+      baseUrl: input.baseUrl,
       configPath: input.paths.configPath,
       dryRun: true,
-      hookCommand: input.hookCommand,
-      hooksPath: input.paths.hooksPath,
-      mcpCommand: input.mcpCommand,
+      envKey: TIDELINE_ENV_KEY,
+      port: input.port,
       storagePath: input.storage.storagePath,
     });
     return;
@@ -307,10 +232,9 @@ function writeInstallDryRun(input: {
     [
       "Tideline Codex integration dry run.",
       `Would update config: ${input.paths.configPath}`,
-      `Would update hooks: ${input.paths.hooksPath}`,
       `Would initialize storage: ${input.storage.storagePath}`,
-      `MCP command: ${formatCommandForDisplay(input.mcpCommand)}`,
-      `Hook command: ${input.hookCommand}`,
+      `Base URL: ${input.baseUrl}`,
+      `Env key: ${TIDELINE_ENV_KEY}`,
     ].join("\n") + "\n",
   );
 }
@@ -322,16 +246,14 @@ function writeJson(value: unknown): void {
 function printCodexInstallHelp(): void {
   process.stdout.write(`Usage: ${PUBLIC_CLI_COMMAND} install codex [options]
 
-Writes Tideline MCP configuration to Codex config.toml, Tideline capture hooks
-to Codex hooks.json, and an install record to Tideline storage.
+Writes a Tideline model provider entry to Codex config.toml, pointing Codex
+at the local Tideline proxy, and an install record to Tideline storage.
 Existing non-Tideline config is preserved.
 
 Options:
   --config-path <path>  Codex config.toml path
-  --hooks-path <path>   Codex hooks.json path
-  --repo-root <path>    Tideline checkout root for local dist commands
-  --mcp-command <cmd>   Use a PATH command for the MCP server
-  --hook-command <cmd>  Use a PATH or shell command for Codex hooks
+  --repo-root <path>    Tideline checkout root (for local dev context)
+  --port <port>         Tideline proxy port (default: ${DEFAULT_PROXY_PORT})
   --dry-run             Print the planned install without writing files
   --json                Print machine-readable output
   --yes                 Run noninteractively
@@ -341,12 +263,11 @@ Options:
 function printCodexDoctorHelp(): void {
   process.stdout.write(`Usage: ${PUBLIC_CLI_COMMAND} doctor codex [options]
 
-Validates Tideline storage, Codex MCP config, Codex hooks, synthetic capture,
-and MCP tool exposure.
+Validates Tideline storage, Codex model provider config, and checks whether
+the Tideline proxy is reachable.
 
 Options:
   --config-path <path>  Codex config.toml path
-  --hooks-path <path>   Codex hooks.json path
   --json                Print machine-readable output
 `);
 }
@@ -354,12 +275,11 @@ Options:
 function printCodexUninstallHelp(): void {
   process.stdout.write(`Usage: ${PUBLIC_CLI_COMMAND} uninstall codex [options]
 
-Removes only Tideline-managed MCP and hook config.
+Removes only the Tideline-managed model provider config.
 Stored Tideline data is left in place.
 
 Options:
   --config-path <path>  Codex config.toml path
-  --hooks-path <path>   Codex hooks.json path
   --json                Print machine-readable output
   --yes                 Run noninteractively
 `);

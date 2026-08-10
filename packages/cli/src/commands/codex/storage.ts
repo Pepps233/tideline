@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 
 import {
-  createTranscriptStore,
+  createContextStore,
   resolveTidelineStorageConfig,
 } from "@tideline/core";
 
@@ -17,16 +17,10 @@ import {
   type TidelineStoragePaths,
 } from "./types.js";
 
-export function resolveCodexPaths(args: {
-  configPath?: string;
-  hooksPath?: string;
-}): CodexPaths {
+export function resolveCodexPaths(args: { configPath?: string }): CodexPaths {
   return {
     configPath: path.resolve(
       expandHomePath(args.configPath ?? "~/.codex/config.toml"),
-    ),
-    hooksPath: path.resolve(
-      expandHomePath(args.hooksPath ?? "~/.codex/hooks.json"),
     ),
   };
 }
@@ -43,16 +37,11 @@ export function resolveCodexPathsFromRecord(
         args.configPath ?? codexRecord?.configPath ?? "~/.codex/config.toml",
       ),
     ),
-    hooksPath: path.resolve(
-      expandHomePath(
-        args.hooksPath ?? codexRecord?.hooksPath ?? "~/.codex/hooks.json",
-      ),
-    ),
   };
 }
 
 export function resolveInstallStorage(
-  args: { configPath?: string; hooksPath?: string },
+  args: { configPath?: string },
   paths: CodexPaths,
 ): TidelineStoragePaths {
   const env = { ...process.env };
@@ -82,7 +71,7 @@ export async function ensureTidelineStorage(
   await mkdir(storage.blobDir, { recursive: true });
   await mkdir(storage.logsDir, { recursive: true });
 
-  const store = await createTranscriptStore({
+  const store = await createContextStore({
     blobDir: storage.blobDir,
     sqlitePath: storage.sqlitePath,
   });
@@ -212,17 +201,16 @@ export function expandHomePath(value: string): string {
 }
 
 function deriveHomeFromCustomCodexPaths(
-  args: { configPath?: string; hooksPath?: string },
+  args: { configPath?: string },
   paths: CodexPaths,
 ): string | undefined {
-  if (!args.configPath || !args.hooksPath) {
+  if (!args.configPath) {
     return undefined;
   }
 
   const configDir = path.dirname(paths.configPath);
-  const hooksDir = path.dirname(paths.hooksPath);
 
-  if (configDir !== hooksDir || path.basename(configDir) !== ".codex") {
+  if (path.basename(configDir) !== ".codex") {
     return undefined;
   }
 
