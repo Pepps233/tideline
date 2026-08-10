@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 
-import { runCodexHookAdapterCli } from "@tideline/hooks/codex-hook-adapter";
-import { runTidelineMcpCli } from "@tideline/mcp/cli";
-
+import { runClaudeCodeInstallCommand } from "./commands/claude-code-install.js";
 import {
   runCodexDoctorCommand,
   runCodexInstallCommand,
@@ -40,21 +38,6 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (args[0] === "mcp") {
-    await runTidelineMcpCli(args.slice(1));
-    return;
-  }
-
-  if (args[0] === "hook") {
-    await runHookCommand(args.slice(1));
-    return;
-  }
-
-  if (args[0] === "codex" && args[1] === "install") {
-    await runCodexInstallCommand(args.slice(2));
-    return;
-  }
-
   throw new Error(`Unknown command: ${args.join(" ")}`);
 }
 
@@ -66,6 +49,11 @@ async function runInstallCommand(args: string[]): Promise<void> {
 
   if (args[0] === "codex") {
     await runCodexInstallCommand(args.slice(1));
+    return;
+  }
+
+  if (args[0] === "claude-code") {
+    await runClaudeCodeInstallCommand(args.slice(1));
     return;
   }
 
@@ -100,29 +88,14 @@ async function runUninstallCommand(args: string[]): Promise<void> {
   throw new Error(`Unknown uninstall target: ${args[0] ?? ""}`);
 }
 
-async function runHookCommand(args: string[]): Promise<void> {
-  if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
-    printHookHelp();
-    return;
-  }
-
-  if (args[0] === "codex") {
-    await runCodexHookAdapterCli(args.slice(1));
-    return;
-  }
-
-  throw new Error(`Unknown hook target: ${args[0] ?? ""}`);
-}
-
 function printRootHelp(): void {
   process.stdout.write(`Usage: ${PUBLIC_CLI_COMMAND} <command>
 
 Commands:
-  install codex    Install Tideline MCP and hook config for Codex
-  doctor codex     Validate the Codex integration
-  uninstall codex  Remove Tideline-managed Codex config
-  mcp              Run the Tideline MCP server
-  hook codex       Run the Codex hook adapter
+  install codex        Point Codex at the Tideline proxy
+  install claude-code  Print Claude Code proxy env var instructions
+  doctor codex         Validate the Codex integration
+  uninstall codex      Remove Tideline-managed Codex config
 `);
 }
 
@@ -130,7 +103,8 @@ function printInstallHelp(): void {
   process.stdout.write(`Usage: ${PUBLIC_CLI_COMMAND} install <agent>
 
 Agents:
-  codex  Install Tideline MCP and hook config for Codex
+  codex        Point Codex at the Tideline proxy
+  claude-code  Print Claude Code proxy env var instructions
 `);
 }
 
@@ -147,13 +121,5 @@ function printUninstallHelp(): void {
 
 Agents:
   codex  Remove Tideline-managed Codex config
-`);
-}
-
-function printHookHelp(): void {
-  process.stdout.write(`Usage: ${PUBLIC_CLI_COMMAND} hook <agent>
-
-Agents:
-  codex  Capture Codex hook events
 `);
 }
