@@ -141,6 +141,21 @@ export interface UpsertDecayStateInput {
   updatedAt?: Date | string;
 }
 
+export interface SearchContextInput {
+  conversationId: string;
+  query: string;
+  limit?: number;
+}
+
+export type SearchResultEntityType = RelationshipEntityType;
+
+export interface SearchResult {
+  entityType: SearchResultEntityType;
+  entityId: string;
+  summary: string;
+  score: number;
+}
+
 /**
  * Minimal CRUD surface over the new schema: create/get/list context
  * sources and blocks, their join edges, relationship edges, and decay
@@ -154,12 +169,21 @@ export interface ContextStore {
   listConversationContextSources(
     conversationId: string,
   ): Promise<ContextSource[]>;
+  updateContextSourceSummary(
+    sourceId: string,
+    summary: string,
+  ): Promise<ContextSource>;
 
   createContextBlock(input: CreateContextBlockInput): Promise<ContextBlock>;
   getContextBlock(blockId: string): Promise<ContextBlock | undefined>;
   listConversationContextBlocks(
     conversationId: string,
   ): Promise<ContextBlock[]>;
+  updateContextBlockSummary(
+    blockId: string,
+    summary: string,
+  ): Promise<ContextBlock>;
+  addBlockSourceEdges(blockId: string, sourceIds: string[]): Promise<void>;
 
   listBlockSourceEdges(blockId: string): Promise<BlockSourceEdge[]>;
   listSourceBlockEdges(sourceId: string): Promise<BlockSourceEdge[]>;
@@ -182,6 +206,13 @@ export interface ContextStore {
     entityId: string,
   ): Promise<DecayState | undefined>;
   listConversationDecayState(conversationId: string): Promise<DecayState[]>;
+  deleteDecayState(
+    conversationId: string,
+    entityType: DecayEntityType,
+    entityId: string,
+  ): Promise<void>;
+
+  searchContext(input: SearchContextInput): Promise<SearchResult[]>;
 
   readSourceRaw(sourceId: string): Promise<Uint8Array | undefined>;
 
