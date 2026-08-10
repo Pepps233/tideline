@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { createTranscriptStore } from "../../dist/index.js";
+import { createContextStore } from "../../dist/index.js";
 
-export { createTranscriptStore };
+export { createContextStore };
 
 export function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
@@ -17,7 +17,7 @@ export async function createIsolatedStore(t, options = {}) {
   const tempDir = await mkdtemp(path.join(tmpdir(), "tideline-core-"));
   const sqlitePath = path.join(tempDir, "store.sqlite");
   const blobDir = path.join(tempDir, "blobs");
-  const store = await createTranscriptStore({
+  const store = await createContextStore({
     sqlitePath,
     blobDir,
     ...options,
@@ -113,36 +113,13 @@ export function getBlobPath(blobDir, rawBlobRow) {
   return path.join(blobDir, rawBlobRow.storage_path);
 }
 
-export function assertSourceItemShape(item) {
-  assert.equal(typeof item.sourceItemId, "string");
-  assert.equal(typeof item.turnId, "string");
-  assert.equal(typeof item.itemIndex, "number");
-  assert.equal(typeof item.rawPointerId, "string");
-  assert.equal(typeof item.renderedExcerpt, "string");
-  assert.match(item.contextAction, /^(preserve_exact|compact|discard)$/);
-  assert.equal(typeof item.actionReason, "string");
-  assert.ok(Array.isArray(item.labels));
-  assert.equal(typeof item.createdAt, "string");
-}
-
-export function assertTextOffsets(rawBytes, item) {
-  assert.equal(typeof item.rawStartByteOffset, "number");
-  assert.equal(typeof item.rawEndByteOffset, "number");
-  assert.ok(item.rawStartByteOffset >= 0);
-  assert.ok(item.rawEndByteOffset > item.rawStartByteOffset);
-  assert.ok(item.rawEndByteOffset <= rawBytes.byteLength);
-
-  const rawSlice = Buffer.from(
-    rawBytes.slice(item.rawStartByteOffset, item.rawEndByteOffset),
-  ).toString("utf8");
-  assert.equal(rawSlice, item.renderedExcerpt);
-}
-
-export function findItemByText(items, text) {
-  const item = items.find((sourceItem) =>
-    sourceItem.renderedExcerpt.includes(text),
+export function assertContextSourceShape(source) {
+  assert.equal(typeof source.sourceId, "string");
+  assert.equal(typeof source.conversationId, "string");
+  assert.equal(typeof source.summary, "string");
+  assert.ok(
+    source.rawPointerId === null || typeof source.rawPointerId === "string",
   );
-
-  assert.ok(item, `Expected source item containing ${text}`);
-  return item;
+  assert.equal(typeof source.createdAtTurn, "number");
+  assert.equal(typeof source.createdAt, "string");
 }

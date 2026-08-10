@@ -1,7 +1,3 @@
-export type TranscriptRole = "user" | "model";
-
-export type ContextAction = "preserve_exact" | "compact" | "discard";
-
 export type SourceLabel =
   | "acceptance_criterion"
   | "api_name"
@@ -23,17 +19,6 @@ export type SourceLabel =
   | "user_instruction"
   | "exploration";
 
-export interface StoredTranscriptTurn {
-  turnId: string;
-  threadId: string;
-  turnIndex: number;
-  turnRole: TranscriptRole;
-  rawPointerId: string;
-  sourceItemIds: string[];
-  derivedContextBlockIds: string[];
-  createdAt: string;
-}
-
 export interface RawBlobPointer {
   rawPointerId: string;
   sha256: string;
@@ -41,30 +26,6 @@ export interface RawBlobPointer {
   mediaType: string;
   storageKind: "file";
   storagePath: string;
-}
-
-export interface StoredSourceItem {
-  sourceItemId: string;
-  turnId: string;
-  itemIndex: number;
-  rawPointerId: string;
-  rawStartByteOffset: number | null;
-  rawEndByteOffset: number | null;
-  renderedExcerpt: string;
-  contextAction: ContextAction;
-  actionReason: string;
-  labels: SourceLabel[];
-  createdAt: string;
-}
-
-export interface StoredContextBlock {
-  contextBlockId: string;
-  threadId: string;
-  blockIndex: number;
-  summary: string;
-  sourceItemIds: string[];
-  labels: SourceLabel[];
-  createdAt: string;
 }
 
 export interface EmbeddingProvider {
@@ -76,319 +37,158 @@ export interface EmbeddingProvider {
 export type RelationshipType =
   "derived_from" | "same_topic_as" | "refines" | "supersedes" | "resolved_by";
 
-export type RelationshipEntityType = "context_block" | "source_item";
+export type RelationshipEntityType = "source" | "block";
 
-export interface StoredRelationship {
+export type DecayEntityType = RelationshipEntityType;
+
+export type DecayEntityState = "collapsed" | "expanded" | "searched";
+
+/**
+ * A single unit of context ingested from an inbound proxied request
+ * (e.g. one message, tool call, or tool result). Sources are the leaves
+ * of the compaction model; related sources are later clustered into
+ * `ContextBlock`s by the background worker (PR2+).
+ */
+export interface ContextSource {
+  sourceId: string;
+  conversationId: string;
+  summary: string;
+  rawPointerId: string | null;
+  createdAtTurn: number;
+  createdAt: string;
+}
+
+/**
+ * A cluster of related context sources, represented to the model as a
+ * single summarized unit once formed. Created asynchronously by the
+ * background worker (PR2+); this PR only defines the shape and CRUD.
+ */
+export interface ContextBlock {
+  blockId: string;
+  conversationId: string;
+  summary: string;
+  createdAtTurn: number;
+  createdAt: string;
+}
+
+export interface BlockSourceEdge {
+  blockId: string;
+  sourceId: string;
+}
+
+export interface RelationshipEdge {
   relationshipId: string;
-  threadId: string;
+  conversationId: string;
+  fromType: RelationshipEntityType;
+  fromId: string;
+  toType: RelationshipEntityType;
+  toId: string;
   relationshipType: RelationshipType;
-  fromEntityType: RelationshipEntityType;
-  fromEntityId: string;
-  toEntityType: RelationshipEntityType;
-  toEntityId: string;
   reason: string;
   createdAt: string;
 }
 
-export interface AppendTranscriptTurnInput {
-  threadId: string;
-  turnRole: TranscriptRole;
-  raw: string | Uint8Array | ArrayBuffer;
+/**
+ * Per-conversation decay/expansion bookkeeping for one source or block.
+ * One row per tracked entity per conversation; swept every assistant
+ * turn by the compaction engine's decay tick (PR2).
+ */
+export interface DecayState {
+  conversationId: string;
+  entityType: DecayEntityType;
+  entityId: string;
+  state: DecayEntityState;
+  turnsSinceExpansion: number | null;
+  turnsSinceFetch: number | null;
+  updatedAt: string;
+}
+
+export interface CreateContextSourceInput {
+  conversationId: string;
+  summary: string;
+  raw?: string | Uint8Array | ArrayBuffer;
   mediaType?: string;
+  createdAtTurn: number;
   createdAt?: Date | string;
 }
 
-export type CaptureTurnEventKind =
-  | "session_start"
-  | "prompt_submit"
-  | "tool_result"
-  | "model_response_complete"
-  | "session_stop";
-
-export interface CaptureTurnEventInput {
-  eventId: string;
-  kind: CaptureTurnEventKind;
-  threadId: string;
-  createdAt: Date | string;
-  payload?: Record<string, unknown>;
-}
-
-export interface CaptureTurnEventReceipt {
-  eventId: string;
-  kind: CaptureTurnEventKind;
-  threadId: string;
-  createdAt: string;
-  appendedTurnIds: string[];
-  flushedToolEventIds: string[];
-  contextBlockIds: string[];
-  timeline: {
-    turns: StoredTranscriptTurn[];
-    contextBlocks: StoredContextBlock[];
-  };
-}
-
-export interface BuildContextBlocksInput {
-  threadId: string;
-  groups: Array<{
-    sourceItemIds: string[];
-  }>;
+export interface CreateContextBlockInput {
+  conversationId: string;
+  summary: string;
+  sourceIds: string[];
+  createdAtTurn: number;
   createdAt?: Date | string;
 }
 
-export interface AssembleContextInput {
-  threadId: string;
-  activeTurn: number;
-  tokenBudget?: number;
-  task?: string;
-  scope?: string;
-}
-
-export interface ExpandContextBlockInput {
-  contextBlockId: string;
-  tokenBudget?: number;
-}
-
-export interface SearchContextInput {
-  threadId: string;
-  query: string;
-  limit?: number;
-}
-
-export interface ListSessionsInput {
-  limit?: number;
-}
-
-export interface ListRecentMessagesInput {
-  threadId: string;
-  limit?: number;
-  maxTextLength?: number;
-}
-
-export interface GetSessionStatusInput {
-  threadId: string;
-}
-
-export interface StoredMessagePreview {
-  text: string;
-  role: TranscriptRole;
-  turnIndex: number;
-  createdAt: string;
-  truncated: boolean;
-}
-
-export interface StoredSessionSummary {
-  threadId: string;
-  turnCount: number;
-  latestTurnIndex: number;
-  nextActiveTurn: number;
-  contextBlockCount: number;
-  assemblyReceiptCount: number;
-  processedEventCount: number;
-  pendingToolEventCount: number;
-  firstActivityAt: string;
-  latestActivityAt: string;
-  firstUserMessagePreview: StoredMessagePreview | null;
-  latestUserMessagePreview: StoredMessagePreview | null;
-}
-
-export interface StoredTurnMetadata {
-  turnId: string;
-  threadId: string;
-  turnIndex: number;
-  turnRole: TranscriptRole;
-  sourceItemIds: string[];
-  derivedContextBlockIds: string[];
-  createdAt: string;
-}
-
-export type CurrentSessionSelectionSource =
-  | "TIDELINE_THREAD_ID"
-  | "CODEX_THREAD_ID"
-  | "CODEX_SESSION_ID"
-  | "CODEX_CONVERSATION_ID"
-  | "latest_active_session";
-
-export interface CurrentSessionPayload {
-  session: StoredSessionSummary;
-  selectionSource: CurrentSessionSelectionSource;
-  nextActiveTurn: number;
-  latestTurn: StoredTurnMetadata | null;
-  latestUserMessagePreview: StoredMessagePreview | null;
-}
-
-export interface SessionStatusStorage {
-  sqlitePath: string;
-  blobDir: string;
-}
-
-export interface SessionCaptureState {
-  pendingToolEvents: number;
-  hookTrustVerification: "not_checked";
-  hookInstallVerification: "not_checked";
-  doctorCommand: "tideline-context doctor codex";
-}
-
-export interface SessionStatus {
-  threadId: string;
-  storage: SessionStatusStorage;
-  latestActivityAt: string | null;
-  turnCount: number;
-  processedEventCount: number;
-  pendingToolEventCount: number;
-  latestStoredMessagePreview: StoredMessagePreview | null;
-  captureState: SessionCaptureState;
-}
-
-export type SearchContextEntityType = RelationshipEntityType;
-
-export type SearchContextTextKind =
-  | "context_block_summary"
-  | "source_item_exact"
-  | "source_item_uncovered_compact";
-
-export interface SearchContextResultItem {
-  entityType: SearchContextEntityType;
-  entityId: string;
-  textKind: SearchContextTextKind;
-  preview: string;
-  score: number;
-  reasons: string[];
-}
-
-export interface SearchContextResult {
-  threadId: string;
-  query: string;
-  results: SearchContextResultItem[];
-}
-
-export type AssembledContextSectionKind =
-  | "full_transcript_anchors"
-  | "recent_full_transcript"
-  | "exact_source_items"
-  | "compacted_context_blocks"
-  | "open_questions"
-  | "expandable_sources";
-
-export type AssembledContextItemSourceType =
-  "turn" | "source_item" | "context_block";
-
-export interface AssembledContextItem {
-  id: string;
-  sourceType: AssembledContextItemSourceType;
-  text: string;
+export interface CreateRelationshipEdgeInput {
+  conversationId: string;
+  fromType: RelationshipEntityType;
+  fromId: string;
+  toType: RelationshipEntityType;
+  toId: string;
+  relationshipType: RelationshipType;
   reason: string;
-  labels?: SourceLabel[];
-  turnId?: string;
-  turnIndex?: number;
-  sourceItemIds?: string[];
-  contextBlockId?: string;
+  createdAt?: Date | string;
 }
 
-export interface AssembledContextSection {
-  kind: AssembledContextSectionKind;
-  title: string;
-  items: AssembledContextItem[];
-}
-
-export type AssemblyReceiptEntityType =
-  "turn" | "source_item" | "context_block";
-
-export interface AssemblyReceiptItem {
-  itemIndex: number;
-  entityType: AssemblyReceiptEntityType;
+export interface UpsertDecayStateInput {
+  conversationId: string;
+  entityType: DecayEntityType;
   entityId: string;
-  sectionKind: AssembledContextSectionKind;
-  included: boolean;
-  estimatedTokens: number;
-  score: number;
-  reasons: string[];
-  omitReason?: string | undefined;
+  state: DecayEntityState;
+  turnsSinceExpansion?: number | null;
+  turnsSinceFetch?: number | null;
+  updatedAt?: Date | string;
 }
 
-export interface AssemblyReceipt {
-  assemblyId: string;
-  threadId: string;
-  activeTurn: number;
-  status: "assembled";
-  includedFullTurnIds: string[];
-  middleTurnIds: string[];
-  exactSourceItemIds: string[];
-  contextBlockIds: string[];
-  discardedSourceItemIds: string[];
-  estimatedTokens: number;
-  items: AssemblyReceiptItem[];
-  createdAt: string;
-}
+/**
+ * Minimal CRUD surface over the new schema: create/get/list context
+ * sources and blocks, their join edges, relationship edges, and decay
+ * state. This intentionally does NOT include the compaction algorithm
+ * (decay ticking, context-window rendering, search) — that is PR2's
+ * ContextEngine, built on top of this store.
+ */
+export interface ContextStore {
+  createContextSource(input: CreateContextSourceInput): Promise<ContextSource>;
+  getContextSource(sourceId: string): Promise<ContextSource | undefined>;
+  listConversationContextSources(
+    conversationId: string,
+  ): Promise<ContextSource[]>;
 
-export interface StoredAssemblyReceipt extends AssemblyReceipt {}
+  createContextBlock(input: CreateContextBlockInput): Promise<ContextBlock>;
+  getContextBlock(blockId: string): Promise<ContextBlock | undefined>;
+  listConversationContextBlocks(
+    conversationId: string,
+  ): Promise<ContextBlock[]>;
 
-export interface AssembledContextPacket {
-  threadId: string;
-  activeTurn: number;
-  sections: AssembledContextSection[];
-  receipt: AssemblyReceipt;
-}
+  listBlockSourceEdges(blockId: string): Promise<BlockSourceEdge[]>;
+  listSourceBlockEdges(sourceId: string): Promise<BlockSourceEdge[]>;
 
-export interface ExpandedContextBlockSource {
-  sourceItem: StoredSourceItem;
-  turn: StoredTranscriptTurn;
-  mediaType: string;
-  rawByteLength: number;
-  excerpt: string;
-  excerptStartByteOffset: number | null;
-  excerptEndByteOffset: number | null;
-  truncated: boolean;
-  usedRenderedExcerpt: boolean;
-}
+  createRelationshipEdge(
+    input: CreateRelationshipEdgeInput,
+  ): Promise<RelationshipEdge>;
+  listConversationRelationshipEdges(
+    conversationId: string,
+  ): Promise<RelationshipEdge[]>;
+  listEntityRelationshipEdges(
+    entityType: RelationshipEntityType,
+    entityId: string,
+  ): Promise<RelationshipEdge[]>;
 
-export interface ExpandedContextBlock {
-  contextBlock: StoredContextBlock;
-  sources: ExpandedContextBlockSource[];
-  tokenBudget: number;
-  estimatedTokens: number;
-  truncated: boolean;
-}
+  upsertDecayState(input: UpsertDecayStateInput): Promise<DecayState>;
+  getDecayState(
+    conversationId: string,
+    entityType: DecayEntityType,
+    entityId: string,
+  ): Promise<DecayState | undefined>;
+  listConversationDecayState(conversationId: string): Promise<DecayState[]>;
 
-export interface TranscriptStore {
-  appendTurn(input: AppendTranscriptTurnInput): Promise<StoredTranscriptTurn>;
-  captureTurnEvent(
-    input: CaptureTurnEventInput,
-  ): Promise<CaptureTurnEventReceipt>;
-  assembleContext(input: AssembleContextInput): Promise<AssembledContextPacket>;
-  buildContextBlocks(
-    input: BuildContextBlocksInput,
-  ): Promise<StoredContextBlock[]>;
-  expandContextBlock(
-    input: ExpandContextBlockInput,
-  ): Promise<ExpandedContextBlock | undefined>;
-  getContextBlock(
-    contextBlockId: string,
-  ): Promise<StoredContextBlock | undefined>;
-  getAssemblyReceipt(
-    assemblyId: string,
-  ): Promise<StoredAssemblyReceipt | undefined>;
-  getTurn(turnId: string): Promise<StoredTranscriptTurn | undefined>;
-  getSessionStatus(input: GetSessionStatusInput): Promise<SessionStatus>;
-  listRecentMessages(
-    input: ListRecentMessagesInput,
-  ): Promise<StoredMessagePreview[]>;
-  listThreadAssemblyReceipts(
-    threadId: string,
-  ): Promise<StoredAssemblyReceipt[]>;
-  listThreadContextBlocks(threadId: string): Promise<StoredContextBlock[]>;
-  listThreadRelationships(threadId: string): Promise<StoredRelationship[]>;
-  getSourceItem(sourceItemId: string): Promise<StoredSourceItem | undefined>;
-  listSessions(input?: ListSessionsInput): Promise<StoredSessionSummary[]>;
-  listTurnSourceItems(turnId: string): Promise<StoredSourceItem[]>;
-  listThreadSourceItems(threadId: string): Promise<StoredSourceItem[]>;
-  listThreadTurns(threadId: string): Promise<StoredTranscriptTurn[]>;
-  refreshThreadSearchIndex(threadId: string): Promise<void>;
-  searchContext(input: SearchContextInput): Promise<SearchContextResult>;
-  readTurnRaw(turnId: string): Promise<Uint8Array>;
+  readSourceRaw(sourceId: string): Promise<Uint8Array | undefined>;
+
   close(): Promise<void>;
 }
 
-export interface CreateTranscriptStoreOptions {
+export interface CreateContextStoreOptions {
   sqlitePath: string;
   blobDir: string;
   clock?: () => Date | string;
